@@ -20,8 +20,15 @@ Description=Hermit agent {{AGENT_NAME}} cron task: EXAMPLE-TASK
 [Service]
 Type=oneshot
 WorkingDirectory={{AGENT_DIR}}
+
+# Make sure .claude/state/ exists before the task runs — many tasks write
+# state files there. Cheap to do unconditionally.
+ExecStartPre=/bin/mkdir -p {{AGENT_DIR}}/.claude/state
 ExecStart=/bin/bash -c 'cd {{AGENT_DIR}} && ./scripts/with-timeout.sh 1200 ./scripts/EXAMPLE-TASK.sh'
 
-# Logs go under .claude/state/ so .gitignore covers them.
-StandardOutput=append:{{AGENT_DIR}}/.claude/state/EXAMPLE-TASK.log
-StandardError=append:{{AGENT_DIR}}/.claude/state/EXAMPLE-TASK.log
+# Logs go to the systemd journal (default). View with:
+#   journalctl --user -u hermit-{{AGENT_NAME}}-cron-example.service -f
+# We deliberately do NOT set StandardOutput=append:<file>: that path is
+# resolved at spawn time, BEFORE ExecStartPre, so a missing parent directory
+# would fail the unit with status 209/STDOUT — exactly the gotcha the
+# ExecStartPre line above is meant to avoid.

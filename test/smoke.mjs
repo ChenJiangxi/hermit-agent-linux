@@ -7,7 +7,12 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const TEMPLATE_DIR = resolve(__dirname, '..', 'template');
-const TARGET = '/tmp/hermit-smoke-out';
+// TARGET basename must equal vars.AGENT_NAME — `create-hermit-agent.js` uses
+// `basename(targetDir)` as agentName, and `scripts/systemd-sync.sh` derives
+// the unit prefix from the same basename. If the two diverge, generated
+// `Unit=hermit-<name>-...` lines won't match the installed file name and
+// `systemctl --user enable` rejects the timer.
+const TARGET = '/tmp/smoke-test';
 
 const TEXT_EXTS = new Set(['.md', '.json', '.js', '.ts', '.sh', '.bash', '.zsh', '.plist', '.toml', '.yml', '.yaml', '.tmpl', '.gitkeep', '.gitignore', '.service', '.timer']);
 function isTextFile(path) {
@@ -182,6 +187,8 @@ const checks = [
     slurp('systemd/cron-example.service').includes('./scripts/with-timeout.sh 1200')],
   ['systemd/cron-example.timer references prefixed service unit',
     slurp('systemd/cron-example.timer').includes('Unit=hermit-smoke-test-cron-example.service')],
+  ['TARGET basename matches AGENT_NAME (so unit naming aligns with sync script)',
+    TARGET.split('/').pop() === vars.AGENT_NAME],
   ['systemd/status-reporter.service runs multi-agent-status-report.sh',
     (() => {
       const p = join(TARGET, 'systemd/status-reporter.service');
@@ -189,7 +196,7 @@ const checks = [
       const s = readFileSync(p, 'utf8');
       return s.includes('multi-agent-status-report.sh') && s.includes(TARGET);
     })()],
-  ['systemd/status-reporter.timer fires every 10min',
+  ['systemd/status-reporter.timer fires every 10min and points at smoke-test service',
     (() => {
       const s = slurp('systemd/status-reporter.timer');
       return s.includes('OnUnitActiveSec=10min') && s.includes('Unit=hermit-smoke-test-status-reporter.service');

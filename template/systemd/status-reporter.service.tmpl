@@ -9,7 +9,12 @@ Description=Hermit agent {{AGENT_NAME}} multi-agent status digest
 [Service]
 Type=oneshot
 WorkingDirectory={{AGENT_DIR}}
+
+# Defensive: the script writes its alert state under .claude/state/. Make sure
+# the dir exists even if the unit is installed via systemd-sync.sh outside the
+# create-hermit-agent bootstrap path.
+ExecStartPre=/bin/mkdir -p {{AGENT_DIR}}/.claude/state
 ExecStart=/bin/bash {{AGENT_DIR}}/scripts/multi-agent-status-report.sh
 
-StandardOutput=append:{{AGENT_DIR}}/.claude/state/status-reporter.log
-StandardError=append:{{AGENT_DIR}}/.claude/state/status-reporter.log
+# Logs go to the systemd journal. View with:
+#   journalctl --user -u hermit-{{AGENT_NAME}}-status-reporter.service -f
