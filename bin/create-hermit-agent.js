@@ -87,6 +87,11 @@ function checkPrereqs() {
     die(`tmux not found on PATH.\n  Install with: ${installHint} tmux`);
   }
 
+  const curl = which('curl');
+  if (!curl) {
+    die(`curl not found on PATH (used to validate the Telegram bot token and to push from cron -p contexts).\n  Install with: ${installHint} curl`);
+  }
+
   const bunPath = which('bun') || (existsSync(`${homedir()}/.bun/bin/bun`) ? `${homedir()}/.bun/bin/bun` : null);
   if (!bunPath) {
     warn('bun not found. The Telegram plugin needs bun to run its server subprocess.');
@@ -176,16 +181,33 @@ Examples:
 }
 
 // --- Telegram ---
+//
+// We shell out to curl rather than using Node's built-in fetch:
+//  1. curl auto-respects HTTPS_PROXY / https_proxy env vars; Node's bundled
+//     undici needs explicit dispatcher setup which would cost a runtime dep.
+//     Plenty of Linux servers (especially behind corporate / GFW-circumvent
+//     proxies) only reach api.telegram.org via a local HTTP proxy.
+//  2. curl is already an effective prereq — the agent's cron `-p` runs use
+//     it to push to the Bot API directly when MCP isn't available.
+//
+// If curl gives us a non-zero exit or an unparseable body, return null and
+// let the caller die with the standard "Telegram rejected" message.
 
-async function validateBotToken(token) {
+function validateBotToken(token) {
+  const r = spawnSync('curl', [
+    '-sS', '-m', '12',
+    `https://api.telegram.org/bot${token}/getMe`,
+  ], { encoding: 'utf8' });
+  if (r.status !== 0 || !r.stdout) {
+    if (r.stderr) {
+      console.error(red('  curl: ') + r.stderr.trim());
+    }
+    return null;
+  }
   try {
-    const res = await fetch(`https://api.telegram.org/bot${token}/getMe`, {
-      signal: AbortSignal.timeout(10000),
-    });
-    if (!res.ok) return null;
-    const body = await res.json();
+    const body = JSON.parse(r.stdout);
     return body.ok ? body.result : null;
-  } catch (e) {
+  } catch {
     return null;
   }
 }
@@ -239,9 +261,9 @@ async function collectAnswers(values, positional) {
   botToken = botToken.trim();
 
   step('Verifying bot token against Telegram…');
-  const bot = await validateBotToken(botToken);
+  const bot = validateBotToken(botToken);
   if (!bot) {
-    die('Telegram rejected the token (bot not found or network error). Check it and try again.');
+    die('Telegram rejected the token (bot not found or network error). Check it and try again.\n  If your server reaches the internet via an HTTP proxy, make sure HTTPS_PROXY / https_proxy is set in this shell — curl honors them automatically.');
   }
   ok(`Bot verified: @${bot.username} (${bot.first_name})`);
 
@@ -652,9 +674,9 @@ async function collectCloneAnswers(values, parentDir) {
   botToken = botToken.trim();
 
   step('Verifying bot token against Telegram…');
-  const bot = await validateBotToken(botToken);
+  const bot = validateBotToken(botToken);
   if (!bot) {
-    die('Telegram rejected the token (bot not found or network error). Check it and try again.');
+    die('Telegram rejected the token (bot not found or network error). Check it and try again.\n  If your server reaches the internet via an HTTP proxy, make sure HTTPS_PROXY / https_proxy is set in this shell — curl honors them automatically.');
   }
   ok(`Bot verified: @${bot.username} (${bot.first_name})`);
 
