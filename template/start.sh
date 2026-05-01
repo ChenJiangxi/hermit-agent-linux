@@ -13,7 +13,7 @@ CLAUDE_BIN="{{CLAUDE_BIN}}"
 CHANNEL="plugin:telegram@claude-plugins-official"
 
 if ! command -v tmux >/dev/null 2>&1; then
-  echo "Error: tmux not found. Install via 'brew install tmux'." >&2
+  echo "Error: tmux not found. Install via your package manager (e.g. 'sudo apt install tmux' or 'brew install tmux')." >&2
   exit 1
 fi
 

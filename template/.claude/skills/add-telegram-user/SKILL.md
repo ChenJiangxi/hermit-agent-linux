@@ -67,7 +67,7 @@ Owner DM (user_id = `5169878683`, same as pinned TELEGRAM_CHAT_ID):
 Steps:
 1. Identity matches owner → proceed.
 2. ID `987654321` looks valid (user ID, positive 9 digits).
-3. Read state-dir path: `env.TELEGRAM_STATE_DIR = "/Users/mac/.claude/channels/telegram-asst"`.
+3. Read state-dir path: `env.TELEGRAM_STATE_DIR = "/home/lkl/.claude/channels/telegram-asst"` (path varies by host — read it from the local settings file, don't hard-code).
 4. Read access.json: `{ "dmPolicy": "pairing", "allowFrom": ["5169878683"], "groups": {}, "pending": {} }`.
 5. `987654321` not present → append.
 6. Write:

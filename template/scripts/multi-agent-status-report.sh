@@ -15,15 +15,15 @@
 #   - any stuck agent → push every 10 min (STUCK_COOLDOWN)
 #   - otherwise → push every 30 min (NORMAL_COOLDOWN)
 #
-# Designed to run as a LaunchAgent every 10 minutes. See
-# com.hermit-agent.<name>.status-reporter.plist template.
+# Designed to run as a systemd --user timer every 10 minutes. See
+# systemd/status-reporter.{service,timer} templates and scripts/systemd-sync.sh.
 #
 # Env overrides:
 #   AGENTS_ROOT  — directory to scan for agent folders (default: parent of this script's agent)
 #   DRY_RUN=1    — print the digest instead of pushing to Telegram
 
 set -u
-export PATH=$HOME/.local/bin:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:$PATH
+export PATH=$HOME/.local/bin:/usr/bin:/bin:/usr/local/bin:$PATH
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 HUB_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"

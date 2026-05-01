@@ -11,7 +11,7 @@
 #   exec-cli-command.sh "/clear" 5 --dry-run
 
 set -u
-export PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:$PATH
+export PATH=/usr/bin:/bin:/usr/local/bin:$PATH
 
 # Auto-detect tmux session from agent name (folder containing scripts/).
 # Convention: tmux session is "claude-<folder-basename>".

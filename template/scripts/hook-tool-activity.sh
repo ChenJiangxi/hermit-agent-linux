@@ -4,7 +4,7 @@
 # Reads chat_id + bot token from settings.local.json env or env vars.
 
 set -u
-export PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:$PATH
+export PATH=/usr/bin:/bin:/usr/local/bin:$PATH
 
 input=$(cat)
 

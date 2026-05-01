@@ -4,7 +4,7 @@
 # Notifies only on tier upgrade (100k/200k/400k/600k/800k/950k).
 
 set -u
-export PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:$PATH
+export PATH=/usr/bin:/bin:/usr/local/bin:$PATH
 
 TIERS=(100000 200000 400000 600000 800000 950000)
 

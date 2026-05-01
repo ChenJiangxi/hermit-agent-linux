@@ -8,7 +8,7 @@ user_invocable: true
 
 Create, list, and manage scheduled tasks. IMPORTANT: in the current harness, CronCreate tasks are session-only — they die when this Claude Code session exits.
 
-> **See also:** the full user-facing guide (three layers: session cron, HEARTBEAT.md, LaunchAgent/crontab) is in the project README's "Scheduled tasks" section. Point the user there when they ask "how do I set up a durable task".
+> **See also:** the full user-facing guide (three layers: session cron, HEARTBEAT.md, systemd-user timer/crontab) is in the project README's "Scheduled tasks" section. Point the user there when they ask "how do I set up a durable task".
 
 ## Reality check: CronCreate is NOT durable
 
@@ -21,9 +21,10 @@ Create, list, and manage scheduled tasks. IMPORTANT: in the current harness, Cro
 Ask how long the task must live:
 
 - **Must survive session restart or crash** (monitoring, daily digests, anything the user depends on) — do NOT rely on CronCreate.
-  - macOS system crontab (`crontab -e`). Shell command can write files or `curl` Telegram. OS-level reliable.
+  - **Preferred: systemd-user timer.** Drop a `.service` + `.timer` pair into `<agent>/systemd/`, run `./scripts/systemd-sync.sh .`. See AGENTS.md "Cron Safety" and the README "Scheduled tasks" section.
+  - **Quick alternative: system crontab** (`crontab -e`). Shell command can write files or `curl` Telegram. Lighter than systemd but no logging via `journalctl`.
   - Or `HEARTBEAT.md` — every heartbeat executes lazy checks. Good for analysis that needs session context.
-  - Often the right answer is both: system crontab collects raw data, HEARTBEAT analyzes it.
+  - Often the right answer is both: timer/crontab collects raw data, HEARTBEAT analyzes it.
 
 - **Only needed for this session** (one-shot "remind me in 30 min", temporary probe) — CronCreate is fine, but tell the user it dies on restart.
 
@@ -99,7 +100,7 @@ crontab -e
 # */30 * * * * curl -sS -m 10 -X POST "https://api.telegram.org/bot<TOKEN>/sendMessage" -d "chat_id=<CHAT_ID>" -d "text=heartbeat" >/dev/null 2>&1
 ```
 
-**macOS note:** First install of crontab can hang waiting for Full Disk Access approval. Workaround: install as a LaunchAgent plist instead (see `launchctl(1)`).
+**Linux note:** prefer a systemd-user timer over `crontab`. The hermit ships `scripts/systemd-sync.sh` and a `systemd/cron-example.{service,timer}` template — copy + edit + sync, and you get `journalctl --user -u <unit>` logging plus a sane lifecycle. Crontab still works but lacks both.
 
 ## Important Notes
 

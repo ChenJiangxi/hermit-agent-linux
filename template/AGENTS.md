@@ -45,21 +45,11 @@ Daily logs are opaque to semantic search. When writing a daily-log entry for any
 
 Prefer fewer, well-described curated entries over a flood. Evict/prune when a memory stops being load-bearing.
 
-## Image Safety — HARD RULE
-
-An image with long edge > 2000px crashes the session mid-turn — every API call afterwards returns 400 "Could not process image" until `/compact` or restart, including the reply tool, so you go dark with no way to notify. Defense is **layered**:
-
-**Layer 1 — mechanical (PreToolUse hook, always on):** `scripts/hooks/pre-read-image.sh` is wired into `.claude/settings.local.json` to fire before every `Read`. It parses the tool input, skips non-images fast (~9ms), runs `sips` on images, and for anything over 2000px it calls `scripts/safe-image.sh` to create a resized sidecar then blocks the Read with stderr telling the model to Read the sidecar instead. If `sips` can't parse the file at all, the hook blocks outright — fail-closed, because a wedged session is worse than a blocked Read.
-
-**Layer 2 — the rule:** if the hook is ever disabled, misfires, or you're Reading outside the hook's coverage, still run `scripts/safe-image.sh <path>` yourself before Reading any png/jpg/jpeg/gif/webp/bmp/tiff — including Telegram downloads (`download_attachment`), playwright screenshots, user-sent photos. **If `safe-image.sh` exits non-zero, STOP — do NOT Read the original as fallback.** A failed resize means `sips` can't parse the image (corrupt, zero bytes, unsupported format, `<nil>` dimensions); Reading the original wedges the session.
-
-Past incident (2026-04-23): an agent took 7 playwright screenshots at 2880x2400 (default full-page capture) and Read them without `safe-image.sh` — session wedged for 10 minutes, blocked inbound Telegram messages from a collaborator. The hook exists to make that mistake impossible.
-
 ## MCP Registry Safety — HARD RULE
 
 **Never run `claude mcp add` or `claude mcp remove` inside a live session when you depend on other MCP tools** (especially `mcp__plugin_telegram_telegram__reply` — losing that = silent agent with no way to notify).
 
-Mutating the MCP registry mid-session invalidates EVERY deferred MCP tool schema in the session — not just the one being added/removed. Telegram reply, playwright-browser, everything. They all go "no longer available" until the session restarts.
+Mutating the MCP registry mid-session invalidates EVERY deferred MCP tool schema in the session — not just the one being added/removed. Telegram reply, every other MCP server, everything. They all go "no longer available" until the session restarts.
 
 If you must add/remove:
 1. **Preferred:** stop the agent → `claude mcp add|remove …` → `./start.sh` (or `./restart.sh <old_pid>`).
@@ -68,29 +58,27 @@ If you must add/remove:
 
 **Bot-API-direct scripts are NOT a substitute for MCP Telegram in interactive sessions.** In the tmux-based main session (user-facing, plugin sync runs normally), if MCP Telegram breaks you restart — you do not route around it by having some `tg-send.sh` hit `https://api.telegram.org/bot.../sendMessage`. Bot API curl can one-way push plain text but has NO inbound delivery, NO `reply_to`, NO reactions, NO attachments. Writing one is papering over a broken session. The fix is restart. See 2026-04-23: a sibling agent (`sway003/design`) ran `claude mcp add TalkToFigma …` mid-session, killed all MCP handles, wrote a Bot API fallback, went dark for hours. Should have restarted.
 
-**Cron -p exception.** Non-interactive `claude --dangerously-skip-permissions -p` invocations (launchd-fired cron tasks) by design don't run plugin sync — tested, neither `--mcp-config` nor `--plugin-dir` can bring the telegram plugin's bun online for the duration of a `-p` run, and `mcp__plugin_telegram_telegram__*` tools never appear in deferred-tools. For those sessions, curl-to-Bot-API for the final report is **permitted**; it isn't a workaround, it's the platform constraint. Distinction: if you're in a tmux session where MCP should work and you're routing around it, that's "restart." If you're in a cron `-p` where MCP never loaded, that's "curl."
+**Cron -p exception.** Non-interactive `claude --dangerously-skip-permissions -p` invocations (systemd-timer-fired cron tasks) by design don't run plugin sync — tested, neither `--mcp-config` nor `--plugin-dir` can bring the telegram plugin's bun online for the duration of a `-p` run, and `mcp__plugin_telegram_telegram__*` tools never appear in deferred-tools. For those sessions, curl-to-Bot-API for the final report is **permitted**; it isn't a workaround, it's the platform constraint. Distinction: if you're in a tmux session where MCP should work and you're routing around it, that's "restart." If you're in a cron `-p` where MCP never loaded, that's "curl."
 
 ## Shell Safety — HARD RULE
 
-**Never point ANY recursive search at a wide root.** On macOS this includes the shell `find` command, the built-in **Glob tool**, and the built-in **Grep tool** — Glob and Grep lean on `ripgrep` under the hood, so "I'm using the Claude tool, not find" does NOT save you. A pattern anchored at `/Users/<you>/**` or `~/**` can reach `~/Library/Containers` (app sandboxes, 100k+ files) and deadlock Claude Code's Node event loop the same way `find /` does.
+**Never point ANY recursive search at a wide root.** This includes the shell `find` command, the built-in **Glob tool**, and the built-in **Grep tool** — Glob and Grep lean on `ripgrep` under the hood, so "I'm using the Claude tool, not find" does NOT save you. On a Linux server, patterns anchored at `/`, `~`, `/home/<you>`, or `/var/lib` can reach pseudo-filesystems (`/proc`, `/sys`), container layers (`/var/lib/docker/overlay2`), package caches (`~/.cache`, `~/.local/share`), or NFS mounts — any of which can deadlock Claude Code's Node event loop the same way an unbounded `find /` does.
 
-Three documented incidents:
+Documented failure mode (originally observed on macOS, mechanism is platform-agnostic):
 
-- **`find /` (Bash)** — `find / -iname "*foo*" | head -10`. macOS `/System` `/Library` `/private` contain millions of files. The `find` ran 9 min without returning. External `kill` on the find PID left the parent shell as a defunct zombie that the Claude Code main process never reaped. The Node event loop blocked sleeping on the shell pipe — `ESC`/`Ctrl-C`/`SIGCHLD` all stopped reaching the UI. Recovery: `kill -9` the claude main process + `restart.sh`.
+- **`find /Users/<you> -maxdepth 5 \( -name "*.json" -o -name ".env*" \) | xargs grep -l TELEGRAM_BOT_TOKEN | head -5`** (in a cron) — crawled `~/Library/Containers` (the macOS sandbox tree, 100k+ files) for 12h38m without completing. `-maxdepth 5` did nothing against the sandbox tree depth. On Linux the equivalent traps are `/proc/<pid>/...` (kernel-emitted virtual files, infinite-looking depth via `/proc/*/task/*/fd`), `~/.cache/` (browser/dev caches, millions of files), `/var/lib/docker/`, and bind-mounted NFS.
 
-- **`find /Users/<you> -maxdepth 5` (Bash, in cron)** — `find /Users/mac -maxdepth 5 -type f \( -name "*.json" -o -name ".env*" … \) | xargs grep -l TELEGRAM_BOT_TOKEN | head -5`. Crawled `~/Library/Containers` for 12h38m without completing. `-maxdepth 5` does nothing against sandbox tree depth.
-
-- **Glob tool `/Users/<you>/**/…`** — a session called the Glob tool with a pattern anchored at `/Users/mac/**/sim/package.json`. The tool's internal 20s ripgrep timeout fired, but the timeout didn't cleanly propagate — Node event loop hung 20+ min, session dark until `kill -9` + `restart.sh`. The lesson: **"use Glob/Grep instead of find" is NOT a fix if the pattern has a wide root.** The tools share the vulnerability.
+- **Glob/Grep tool with `~/**` or `/**/...`** — a wide root has the same vulnerability. The tool's internal 20s ripgrep timeout fires, but doesn't always propagate cleanly — Node event loop can hang 20+ min, session dark until `kill -9` + `./restart.sh`. The lesson: **"use Glob/Grep instead of find" is NOT a fix if the pattern has a wide root.** They share the underlying ripgrep / event-loop vulnerability.
 
 Rules:
 
-1. **Never `find /`. Never `find /Users/<you>`. Never `find ~`.** And **never point the Glob tool or Grep tool at `/Users/<you>/**` or `~/**`** — same ripgrep, same wedge. `~/Library` is a bottomless pit (Containers, Caches, Group Containers, WebKit) and no `-maxdepth` saves you.
+1. **Never `find /`. Never `find ~`. Never `find /home/<you>`.** And **never point the Glob tool or Grep tool at `~/**` or `/home/<you>/**`** — same ripgrep, same wedge. Hidden traps on Linux: `/proc`, `/sys`, `~/.cache`, `~/.local/share`, `~/.npm`, `/var/lib/docker`. No `-maxdepth` saves you.
 2. Every `find` pins a narrow root AND uses `-maxdepth 3` by default. Raise only for a specific reason that justifies the risk.
-3. Glob / Grep tool `path` or `pattern` must begin with a specific subdirectory — e.g. `<agent-dir>/memory/**/*.md`, `<agent-dir>/skills/**/SKILL.md`. Not `/Users/<you>/**` or `~/**`.
-4. File-by-name queries: `mdfind -onlyin <dir> <query>` — Spotlight index, seconds, doesn't recurse at all.
+3. Glob / Grep tool `path` or `pattern` must begin with a specific subdirectory — e.g. `<agent-dir>/memory/**/*.md`, `<agent-dir>/skills/**/SKILL.md`. Not `~/**` or `/**`.
+4. File-by-name queries: prefer `locate <pattern>` (mlocate index, seconds) or `fd --hidden --no-ignore <pattern> <narrow-dir>` over `find` when scope is uncertain.
 5. Never pipe `find | xargs grep` on a wide root. Even with `head -N` at the tail, grep won't short-circuit until find produces enough matches, which may never arrive.
 6. Any recursive search — Bash, Glob, or Grep — running > 60s with no sign of progress: KILL and rethink. Don't hope.
-7. Once wedged, external kill of the child isn't enough — `kill -9` the claude main process + `restart.sh`.
+7. Once wedged, external kill of the child isn't enough — `kill -9` the claude main process + `./restart.sh`.
 
 ## Token Safety — HARD RULE
 
@@ -105,12 +93,14 @@ Rules:
 
 ## Cron Safety — HARD RULE
 
-Cron tasks (LaunchAgent plists under `launchd/com.hermit-agent.<agent>.cron-*.plist`) run as `claude -p` with the prompt from `cron/<task>.md`. Two rules for anything that fires inside a cron invocation:
+Cron tasks (systemd-user units under `systemd/<task>.service` + `<task>.timer`, installed via `scripts/systemd-sync.sh` to `~/.config/systemd/user/hermit-<agent>-<task>.{service,timer}`) run as `claude -p` with the prompt from `cron/<task>.md`. Two rules for anything that fires inside a cron invocation:
 
-1. **Stay strictly on-prompt.** If `cron/moltbook-outreach.md` says do moltbook outreach, you do moltbook outreach — not "let me also audit X" or any ad-hoc cleanup that occurs mid-task. Cron has no human in the loop and cannot be interrupted by Telegram. Off-prompt exploration is how a cron burns half a day on the wrong thing.
+1. **Stay strictly on-prompt.** If `cron/research-checkin.md` says check the running experiments, you check the running experiments — not "let me also audit X" or any ad-hoc cleanup that occurs mid-task. Cron has no human in the loop and cannot be interrupted by Telegram. Off-prompt exploration is how a cron burns half a day on the wrong thing.
 2. **Hard runtime ceiling.** Wrap every cron's `claude -p` in `scripts/with-timeout.sh 1200` (provided). Twenty minutes is the ceiling — not a target. If a task legitimately needs more than that, reshape it: split into multiple crons, preprocess outside the invocation, persist state between runs. Don't raise the timeout.
 
-A past cron drifted into `find ~/Library -type f -name "*.json" | xargs grep TELEGRAM_BOT_TOKEN` mid-run; it ran for 12h38m and blocked 3 fire windows before being killed manually. The with-timeout wrapper is the floor; discipline above it is on you.
+A past cron drifted into `find ~ -type f -name "*.json" | xargs grep TELEGRAM_BOT_TOKEN` mid-run; it ran for 12h38m and blocked 3 fire windows before being killed manually. The with-timeout wrapper is the floor; discipline above it is on you.
+
+Inspect a running timer: `systemctl --user list-timers 'hermit-<agent>-*'`. Tail logs: `journalctl --user -u hermit-<agent>-<task>.service -f`.
 
 ## Safety
 

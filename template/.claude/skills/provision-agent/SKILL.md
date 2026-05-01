@@ -6,9 +6,9 @@ user_invocable: true
 
 # Provision a New Hermit (asst spawns siblings)
 
-Your user runs `npx create-hermit-agent` **once** to bootstrap you — the default agent is called **asst**. That first hermit becomes the **master** of this machine: it owns the multi-agent status digest LaunchAgent and is where the user spawns new hermits from.
+Your user runs `npx create-hermit-agent` **once** to bootstrap you — the default agent is called **asst**. That first hermit becomes the **master** of this machine: it owns the multi-agent status digest systemd-user timer and is where the user spawns new hermits from.
 
-Every additional hermit you provision via this skill is a **worker**. Workers don't run the digest, don't watch each other, and don't take over from the master. The CLI enforces this — if a `com.hermit-agent.*.status-reporter.plist` already exists, the install skips registering another. You cannot accidentally create a second master from this skill.
+Every additional hermit you provision via this skill is a **worker**. Workers don't run the digest, don't watch each other, and don't take over from the master. The CLI enforces this — if a `hermit-*-status-reporter.timer` already exists in `~/.config/systemd/user/`, the install skips registering another. You cannot accidentally create a second master from this skill.
 
 Every additional hermit the user needs, they ask *you* (the master) for via Telegram. This skill handles that request end-to-end.
 
@@ -57,13 +57,12 @@ npx create-hermit-agent "../<name>" \
 `--yes` skips the interactive prompts since you already have the values. Don't `cd ..` — the CLI resolves relative paths against your cwd, and shifting cwd has side effects on subsequent Bash calls in the same turn.
 
 The CLI will:
-1. Verify prereqs (claude CLI, tmux, bun, node ≥18, macOS).
+1. Verify prereqs (claude CLI, tmux, bun, node ≥18, Linux + systemd-user reachable).
 2. Validate the bot token against Telegram's `getMe`.
 3. Copy the template into `../<name>/`.
 4. Write `~/.claude/channels/telegram-<name>/.env` (token) and `access.json` (user pre-allowed so the first DM skips the pairing-code round-trip).
 5. Run `claude plugin install telegram@claude-plugins-official -s project`.
-6. `npm install` Playwright inside the new agent.
-7. Print next steps.
+6. Print next steps.
 
 Typical wall-clock: 20–30 seconds.
 
@@ -105,13 +104,13 @@ repos I star.
 The CLI scaffolds **per-agent artifacts**. Don't try to replicate **host-wide infrastructure** into every new agent — pick a single coordinator (by convention the first hermit on the box, usually `asst`) and keep those things there only.
 
 **Centralize in the coordinator, do NOT duplicate per-agent:**
-- LaunchAgents that should fire once per machine, not once per agent. The 10-min status digest (`com.hermit-agent.<coordinator>.status-reporter.plist`) is the canonical example — the CLI already detects an existing `com.hermit-agent.*.status-reporter.plist` and skips installing another, but anything *you* add (disk monitors, log rotation, queue drainers) needs the same discipline.
+- systemd-user timers that should fire once per machine, not once per agent. The 10-min status digest (`hermit-<coordinator>-status-reporter.timer`) is the canonical example — the CLI already detects an existing `hermit-*-status-reporter.timer` and skips installing another, but anything *you* add (disk monitors, log rotation, queue drainers) needs the same discipline.
 - Cross-agent watchdogs and aggregators. `scripts/multi-agent-status-report.sh` already scans `../*/` and reports on every sibling; running a copy in each agent would N-multiply the work and spam the digest.
 - Shared lockfiles, global cron jobs, anything that would create N copies of one logical resource if run from each agent.
 
 **OK per-agent** (the CLI handles these correctly):
 - `restart.sh`, `start.sh`, the agent's `tmux` session.
-- Image-safety hooks, Playwright + Chrome profile.
+- The agent's own per-task systemd-user units in `<agent>/systemd/` (synced via `scripts/systemd-sync.sh`).
 - `HEARTBEAT.md`, the session-scoped cron skill (dies with the session).
 - The agent's own bot token + `~/.claude/channels/telegram-<name>/`.
 

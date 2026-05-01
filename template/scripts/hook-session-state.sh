@@ -4,7 +4,7 @@
 # Fully project-relative — no hardcoded agent paths.
 
 set -u
-export PATH=/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin:$PATH
+export PATH=/usr/bin:/bin:/usr/local/bin:$PATH
 
 input=$(cat)
 

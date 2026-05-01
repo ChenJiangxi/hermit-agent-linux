@@ -1,15 +1,17 @@
 {
-  "name": "create-hermit-agent",
-  "version": "0.1.31",
-  "description": "Bootstrap a Telegram-connected Claude Code agent. Hermit-crab style — borrow the shell, bring your own body.",
+  "name": "create-hermit-agent-linux",
+  "version": "0.2.0",
+  "description": "Linux fork of hermit-agent — bootstrap a Telegram-connected Claude Code agent with systemd-user-timer scheduling. Hermit-crab style: borrow the shell, bring your own body.",
   "type": "module",
   "bin": {
+    "create-hermit-agent-linux": "bin/create-hermit-agent.js",
     "create-hermit-agent": "bin/create-hermit-agent.js"
   },
   "engines": {
     "node": ">=18.0.0"
   },
   "os": [
+    "linux",
     "darwin"
   ],
   "dependencies": {
@@ -25,17 +27,19 @@
     "agent",
     "bot",
     "assistant",
-    "hermit-crab"
+    "hermit-crab",
+    "linux",
+    "systemd"
   ],
-  "author": "voidborne-d",
+  "author": "ChenJiangxi (Linux fork; upstream by voidborne-d)",
   "license": "MIT",
-  "homepage": "https://github.com/voidborne-d/hermit-agent#readme",
+  "homepage": "https://github.com/ChenJiangxi/hermit-agent-linux#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/voidborne-d/hermit-agent.git"
+    "url": "https://github.com/ChenJiangxi/hermit-agent-linux.git"
   },
   "bugs": {
-    "url": "https://github.com/voidborne-d/hermit-agent/issues"
+    "url": "https://github.com/ChenJiangxi/hermit-agent-linux/issues"
   },
   "files": [
     "bin/",

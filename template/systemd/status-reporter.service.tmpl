@@ -1,0 +1,15 @@
+[Unit]
+# Multi-agent status digest service. Paired with status-reporter.timer; the
+# create-hermit-agent CLI installs both for the FIRST hermit on a machine
+# (the coordinator / master). Subsequent hermits detect the existing units
+# and skip installing their own.
+
+Description=Hermit agent {{AGENT_NAME}} multi-agent status digest
+
+[Service]
+Type=oneshot
+WorkingDirectory={{AGENT_DIR}}
+ExecStart=/bin/bash {{AGENT_DIR}}/scripts/multi-agent-status-report.sh
+
+StandardOutput=append:{{AGENT_DIR}}/.claude/state/status-reporter.log
+StandardError=append:{{AGENT_DIR}}/.claude/state/status-reporter.log

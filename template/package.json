@@ -2,8 +2,5 @@
   "name": "hermit-agent-{{AGENT_NAME}}",
   "version": "0.0.0",
   "private": true,
-  "description": "A hermit agent spawned by create-hermit-agent. See ../hermit-agent for the template source.",
-  "dependencies": {
-    "playwright": "^1.40.0"
-  }
+  "description": "A hermit agent spawned by create-hermit-agent. See ../hermit-agent-linux for the template source."
 }

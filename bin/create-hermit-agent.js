@@ -52,8 +52,8 @@ function warn(msg) {
 // --- Prerequisite checks ---
 
 function checkPrereqs() {
-  if (platform() !== 'darwin') {
-    die('Hermit Agent currently supports macOS only. (Linux/Windows support welcome as contributions — see README.)');
+  if (platform() !== 'linux' && platform() !== 'darwin') {
+    die(`Hermit Agent (Linux fork) supports Linux. macOS may still work but is no longer the primary target — open an issue if you hit problems on ${platform()}.`);
   }
 
   const nodeMajor = parseInt(process.versions.node.split('.')[0], 10);
@@ -66,6 +66,17 @@ function checkPrereqs() {
     return r.status === 0 ? r.stdout.trim() : null;
   };
 
+  // Pick a sensible install hint string for the current distro family.
+  const installHint = (() => {
+    if (platform() === 'darwin') return 'brew install';
+    if (existsSync('/usr/bin/apt-get') || existsSync('/usr/bin/apt')) return 'sudo apt install';
+    if (existsSync('/usr/bin/dnf')) return 'sudo dnf install';
+    if (existsSync('/usr/bin/yum')) return 'sudo yum install';
+    if (existsSync('/usr/bin/pacman')) return 'sudo pacman -S';
+    if (existsSync('/sbin/apk')) return 'sudo apk add';
+    return 'your package manager';
+  })();
+
   const claude = which('claude');
   if (!claude) {
     die('claude CLI not found on PATH.\n  Install it from https://docs.claude.com/claude-code, then re-run.');
@@ -73,7 +84,7 @@ function checkPrereqs() {
 
   const tmux = which('tmux');
   if (!tmux) {
-    die('tmux not found on PATH.\n  Install with: brew install tmux');
+    die(`tmux not found on PATH.\n  Install with: ${installHint} tmux`);
   }
 
   const bunPath = which('bun') || (existsSync(`${homedir()}/.bun/bin/bun`) ? `${homedir()}/.bun/bin/bun` : null);
@@ -85,7 +96,21 @@ function checkPrereqs() {
 
   const jq = which('jq');
   if (!jq) {
-    warn('jq not found. Hooks and status scripts use jq. Install with: brew install jq');
+    warn(`jq not found. Hooks and status scripts use jq. Install with: ${installHint} jq`);
+  }
+
+  // systemd --user is required for the scheduling layer (status reporter and
+  // any cron timers the agent installs). Warn if unreachable rather than die,
+  // since the rest of the scaffold still works without it.
+  const systemctl = which('systemctl');
+  if (!systemctl) {
+    warn('systemctl not found. The scheduling layer (status reporter, cron timers) needs systemd --user.');
+  } else {
+    const r = spawnSync('systemctl', ['--user', 'show-environment'], { encoding: 'utf8' });
+    if (r.status !== 0) {
+      warn('systemd --user not reachable from this shell. Scheduling will fail to install.');
+      warn('On a server, run once (may need sudo): loginctl enable-linger $USER');
+    }
   }
 
   return { claude, tmux, bun: bunPath, jq };
@@ -377,21 +402,6 @@ function writeStateDir(stateDir, botToken, userId) {
   ok(`access.json written (user ${userId} pre-allowed, no pairing step needed)`);
 }
 
-// --- npm install for playwright ---
-
-function npmInstall(targetDir) {
-  step('Running npm install (for playwright browser-automation)…');
-  const r = spawnSync('npm', ['install', '--no-audit', '--no-fund', '--silent'], {
-    cwd: targetDir,
-    stdio: 'inherit',
-  });
-  if (r.status !== 0) {
-    warn(`npm install exited ${r.status}. Browser automation may not work until you re-run 'npm install' in ${targetDir}.`);
-  } else {
-    ok('npm install complete.');
-  }
-}
-
 // --- Pre-acknowledge first-run dialogs ---
 //
 // Claude Code raises two blocking TUI dialogs on a fresh Mac:
@@ -452,66 +462,99 @@ function preAcknowledgeClaudeDialogs(targetDir) {
   }
 }
 
-// --- Multi-agent status reporter LaunchAgent ---
+// --- Multi-agent status reporter (systemd --user timer) ---
 //
-// One-per-machine: the FIRST hermit installed on a Mac wires this up and
+// One-per-machine: the FIRST hermit installed on a host wires this up and
 // becomes the status coordinator (pushes a 🟢/🟨/🟥/⚫ digest every 10 min).
-// Subsequent hermits detect the existing plist and skip — otherwise every
-// agent would fire its own digest and flood Telegram.
+// Subsequent hermits detect the existing timer unit and skip — otherwise
+// every agent would fire its own digest and flood Telegram.
 
 // Returns one of:
 //   { role: 'master', coordinator: <agentName> }     installed status-reporter
 //   { role: 'worker', coordinator: <other-name> }    skipped — coordinator exists
-//   { role: 'worker', coordinator: null }            skipped — plist missing or load failed
+//   { role: 'worker', coordinator: null }            skipped — units missing or systemctl failed
 function installStatusReporter(targetDir, agentName) {
-  step('Installing multi-agent status reporter LaunchAgent…');
+  step('Installing multi-agent status reporter (systemd --user timer)…');
 
-  const launchAgentsDir = join(homedir(), 'Library', 'LaunchAgents');
-  mkdirSync(launchAgentsDir, { recursive: true });
+  const unitDir = process.env.XDG_CONFIG_HOME
+    ? join(process.env.XDG_CONFIG_HOME, 'systemd', 'user')
+    : join(homedir(), '.config', 'systemd', 'user');
+  mkdirSync(unitDir, { recursive: true });
 
   // Detect an existing hermit-agent status reporter (installed by a sibling).
   let existing = [];
   try {
-    existing = readdirSync(launchAgentsDir)
-      .filter((f) => /^com\.hermit-agent\..+\.status-reporter\.plist$/.test(f));
+    existing = readdirSync(unitDir)
+      .filter((f) => /^hermit-.+-status-reporter\.timer$/.test(f));
   } catch {
     existing = [];
   }
   if (existing.length > 0) {
-    const m = existing[0].match(/^com\.hermit-agent\.(.+)\.status-reporter\.plist$/);
+    const m = existing[0].match(/^hermit-(.+)-status-reporter\.timer$/);
     const coordinator = m ? m[1] : null;
     ok(`Status reporter already installed by ${coordinator || 'a sibling'} — this hermit will be a worker (the master is ${coordinator}).`);
     return { role: 'worker', coordinator };
   }
 
-  const srcPlist = join(targetDir, 'launchd', 'status-reporter.plist');
-  if (!existsSync(srcPlist)) {
-    warn(`launchd/status-reporter.plist missing from scaffold — skipping LaunchAgent install.`);
+  const srcService = join(targetDir, 'systemd', 'status-reporter.service');
+  const srcTimer = join(targetDir, 'systemd', 'status-reporter.timer');
+  if (!existsSync(srcService) || !existsSync(srcTimer)) {
+    warn(`systemd/status-reporter.{service,timer} missing from scaffold — skipping coordinator install.`);
     return { role: 'worker', coordinator: null };
   }
 
-  // The coordinator writes a log; make sure its parent dir exists so launchd
-  // doesn't error on first fire.
+  // The coordinator writes a log; make sure its parent dir exists so the
+  // first fire doesn't error on a missing path.
   try { mkdirSync(join(targetDir, '.claude', 'state'), { recursive: true }); } catch {}
 
-  const destPlist = join(launchAgentsDir, `com.hermit-agent.${agentName}.status-reporter.plist`);
+  const timerName = `hermit-${agentName}-status-reporter.timer`;
+  const serviceName = `hermit-${agentName}-status-reporter.service`;
+  const destService = join(unitDir, serviceName);
+  const destTimer = join(unitDir, timerName);
+  const manualHint = `Install manually: cp ${srcService} ${destService} && cp ${srcTimer} ${destTimer} && systemctl --user daemon-reload && systemctl --user enable --now ${timerName}`;
+
   try {
-    writeFileSync(destPlist, readFileSync(srcPlist));
-    chmodSync(destPlist, 0o644);
+    writeFileSync(destService, readFileSync(srcService));
+    writeFileSync(destTimer, readFileSync(srcTimer));
+    chmodSync(destService, 0o644);
+    chmodSync(destTimer, 0o644);
   } catch (e) {
-    warn(`Could not copy plist to ${destPlist}: ${e.message}\n  Install manually later: cp ${srcPlist} ${destPlist} && launchctl load ${destPlist}`);
+    warn(`Could not copy systemd units: ${e.message}\n  ${manualHint}`);
     return { role: 'worker', coordinator: null };
   }
 
-  const r = spawnSync('launchctl', ['load', destPlist], {
+  // daemon-reload so systemd picks up the new units.
+  let r = spawnSync('systemctl', ['--user', 'daemon-reload'], {
     stdio: ['ignore', 'pipe', 'pipe'],
     encoding: 'utf8',
   });
   if (r.status !== 0) {
-    warn(`launchctl load exited ${r.status}. Output: ${(r.stderr || r.stdout || '').trim()}`);
-    warn(`You can retry manually: launchctl load ${destPlist}`);
+    warn(`systemctl --user daemon-reload exited ${r.status}. Output: ${(r.stderr || r.stdout || '').trim()}`);
+    warn(`Retry manually: systemctl --user daemon-reload && systemctl --user enable --now ${timerName}`);
     return { role: 'worker', coordinator: null };
   }
+
+  // Enable + start the timer.
+  r = spawnSync('systemctl', ['--user', 'enable', '--now', timerName], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+  });
+  if (r.status !== 0) {
+    warn(`systemctl --user enable --now ${timerName} exited ${r.status}. Output: ${(r.stderr || r.stdout || '').trim()}`);
+    warn(`Retry manually: systemctl --user enable --now ${timerName}`);
+    return { role: 'worker', coordinator: null };
+  }
+
+  // Linger sanity check — without it, the timer dies on logout (server gotcha).
+  const linger = spawnSync('loginctl', ['show-user', process.env.USER || ''], {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+  });
+  if (linger.status === 0 && !/^Linger=yes$/m.test(linger.stdout || '')) {
+    warn(`Lingering not enabled for $USER — systemd --user services will stop when you log out.`);
+    warn(`Run once (may need sudo): loginctl enable-linger ${process.env.USER}`);
+  }
+
   ok(`Status reporter loaded — ${agentName} is this machine's MASTER (the coordinator). Cadence: 10 min.`);
   return { role: 'master', coordinator: agentName };
 }
@@ -892,16 +935,15 @@ function chmodScripts(targetDir) {
   const candidates = [
     'start.sh',
     'restart.sh',
-    'scripts/safe-image.sh',
     'scripts/exec-cli-command.sh',
     'scripts/hook-session-state.sh',
     'scripts/hook-tool-activity.sh',
     'scripts/hook-context-report.sh',
     'scripts/hook-tg-strip-markdown.sh',
     'scripts/multi-agent-status-report.sh',
-    'scripts/chrome-launcher.sh',
-    'scripts/browser-lock.sh',
-    'scripts/playwright-mcp-launcher.sh',
+    'scripts/systemd-sync.sh',
+    'scripts/with-timeout.sh',
+    'scripts/claude-quota-probe.sh',
     '.claude/hooks/tg-reply-check.sh',
   ];
   for (const rel of candidates) {
@@ -982,20 +1024,17 @@ async function main() {
   // 3. Install telegram plugin at project scope
   installTelegramPlugin(prereqs.claude, answers.targetDir);
 
-  // 4. npm install for playwright
-  npmInstall(answers.targetDir);
-
-  // 5. Pre-ack first-run dialogs so tmux startup doesn't hang on a blocked TUI
+  // 4. Pre-ack first-run dialogs so tmux startup doesn't hang on a blocked TUI
   preAcknowledgeClaudeDialogs(answers.targetDir);
 
-  // 6. Install multi-agent status reporter LaunchAgent (idempotent, one per machine)
+  // 5. Install multi-agent status reporter systemd-user timer (idempotent, one per machine)
   const role = installStatusReporter(answers.targetDir, answers.agentName);
 
   // 6. Final printout — distinguish master (coordinator) from worker.
   const tmuxSession = `claude-${answers.agentName}`;
   console.log('');
   if (role.role === 'master') {
-    console.log(green(bold(`✓ Master hermit ready (this Mac's coordinator).`)));
+    console.log(green(bold(`✓ Master hermit ready (this host's coordinator).`)));
     console.log(dim('   Future hermits on this machine will be workers — only the master runs the multi-agent status digest.'));
   } else if (role.coordinator) {
     console.log(green(bold(`✓ Worker hermit ready (master / coordinator: ${role.coordinator}).`)));

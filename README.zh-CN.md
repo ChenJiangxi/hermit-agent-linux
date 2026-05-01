@@ -4,26 +4,27 @@
 
 # Hermit Agent · 寄居蟹 Agent
 
-**Anthropic 封锁了 Openclaw 龙虾，封锁了第三方订阅，所以只好做一只寄居蟹，把 agent 寄居在 Anthropic 的订阅上。寄居蟹 agent，融合了 Claude Code、Openclaw、Hermes Agent 三大 Harness 的优点，简单好用。**
+**[voidborne-d/hermit-agent](https://github.com/voidborne-d/hermit-agent) 的 Linux fork，砍掉浏览器和图像处理层，剪裁成 research-agent 形态。Anthropic 封锁了第三方订阅，所以只好做一只寄居蟹把 agent 寄居在 Claude Code 上。融合 Claude Code 和 Hermas Agent 的设计，调度层重写到 `systemd --user` 上。**
 
 [English](README.md) · [中文](README.zh-CN.md)
 
 [![npm](https://img.shields.io/npm/v/create-hermit-agent?style=flat-square)](https://www.npmjs.com/package/create-hermit-agent)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow?style=flat-square)](LICENSE)
 [![Node 18+](https://img.shields.io/badge/node-18%2B-green?style=flat-square)](https://nodejs.org)
-[![macOS](https://img.shields.io/badge/platform-macOS-blue?style=flat-square)](https://www.apple.com/macos/)
+[![Linux](https://img.shields.io/badge/platform-Linux-blue?style=flat-square)](https://www.kernel.org/)
 [![Claude Code](https://img.shields.io/badge/Claude_Code-required-orange?style=flat-square)](https://docs.claude.com/claude-code)
 
 </div>
 
 ---
 
-## 融合三大框架
+## 设计来源
+
+这个 Linux fork 砍掉了浏览器和图像处理层，把调度层从 `launchd` 重写到 `systemd --user`。剩下的核心来自两个地方：
 
 | 借鉴自 | 带来了什么 |
 |---|---|
 | **[Claude Code](https://docs.claude.com/claude-code)** | 壳本体。每个 agent 字面意义上就跑在 `claude --dangerously-skip-permissions` 里。Plugin、MCP、Tool、Hook 全部原生复用，什么都不重实现。 |
-| **OpenClaw** | 人格文件：`SOUL / IDENTITY / USER / AGENTS / TOOLS / MEMORY.md`；自管浏览器模式。塑形了 `scripts/chrome-launcher.sh`、`scripts/browser-lock.sh`，每个 agent 一个独立 Chrome profile 配 CDP 复用，外加 stealth 包装的 Playwright 套路。 |
 | **Hermas Agent** | 自主进化模式和记忆模块设计。`SOUL.md` + `MEMORY.md` + 每日 `memory/YYYY-MM-DD.md` 日志 + 做梦式知识固化，全都继承自它。 |
 
 ---
@@ -31,7 +32,8 @@
 ## 30 秒上手
 
 ```bash
-# 前置：Claude Code 已装并登录，Node 18+，brew install tmux jq，bun 已装
+# 前置：Claude Code 已装并登录，Node 18+，sudo apt install tmux jq，bun 已装
+# 服务器一次性配置：loginctl enable-linger $USER  （让 systemd-user timer 登出后还能跑）
 npx create-hermit-agent
 cd asst && ./start.sh
 ```
@@ -51,17 +53,16 @@ cd asst && ./start.sh
 | **长期记忆** | 每日日志写到 `memory/YYYY-MM-DD.md`，长期策展在 `MEMORY.md`，重启跨越不丢。 |
 | **Telegram I/O** | 走 `@claude-plugins-official/telegram` 原生 reply / react / edit / 下载附件。群聊礼仪内置。想触发内部命令直接说人话——「压缩上下文」/「换 opus」/「重启」/「查状态」——agent 自己路由到对应 Claude Code 命令。不用 sigil 前缀。 |
 | **Lifecycle** | `start.sh` + `restart.sh` 把 agent 包在命名的 `tmux` session 里。Context 跨 100k / 200k / … / 950k 阈值、以及工具调用密集时主动 push 告警。 |
-| **定时任务** | 三层——session-only 的 `cron` skill、跨重启的 `HEARTBEAT.md`、OS 持久的 `launchd` plist。 |
-| **浏览器** | 独立 Chrome profile + CDP + Playwright + stealth-init 反检测。 |
-| **多 Agent** | `provision-agent` skill 在 `../<name>/` 生成 sibling 并给它独立 bot token。可选每 10 分钟状态 digest 的 LaunchAgent。 |
-| **安全** | 图片 Read 前强制过 `safe-image.sh` 缩图（长边 ≤ 1800px）。Token 存在 mode 600 的 repo 外文件。Stop hook 阻止“收到 DM 没回就结束 turn”。PreToolUse hook 把 agent 出站 Telegram reply 里的 markdown 语法洗掉，避免 `**粗体**` / `# 标题` 直接作为字面量字符到用户对话框里。 |
+| **定时任务** | 三层——session-only 的 `cron` skill、跨重启的 `HEARTBEAT.md`、OS 持久的 `systemd --user` `.service` + `.timer`（用 `scripts/systemd-sync.sh` 同步）。 |
+| **多 Agent** | `provision-agent` skill 在 `../<name>/` 生成 sibling 并给它独立 bot token。可选每 10 分钟状态 digest 的 systemd-user timer。 |
+| **安全** | Token 存在 mode 600 的 repo 外文件。Stop hook 阻止”收到 DM 没回就结束 turn”。PreToolUse hook 把 agent 出站 Telegram reply 里的 markdown 语法洗掉，避免 `**粗体**` / `# 标题` 直接作为字面量字符到用户对话框里。 |
 
 ---
 
 ## 架构
 
 ```
-┌────────────── 你的 Mac ──────────────┐       ┌─ Telegram ─┐
+┌──────────── 你的 Linux 服务器 ───────┐       ┌─ Telegram ─┐
 │                                       │       │            │
 │  tmux session   claude-asst           │       │  Bot API   │
 │  ┌───────────────────────────────┐   │       │            │
@@ -85,12 +86,13 @@ cd asst && ./start.sh
 
 ## 安装
 
-前置依赖（macOS）：
+前置依赖（Linux）：
 
 - [Claude Code](https://docs.claude.com/claude-code)——已装并登录（`claude login`）
 - Node ≥ 18
-- `brew install tmux jq`
+- `sudo apt install tmux jq`（或 `dnf` / `pacman` 对应命令）
 - `curl -fsSL https://bun.sh/install | bash`
+- 服务器一次性配置：`loginctl enable-linger $USER`（不开 lingering 的话 `systemd --user` timer 会在登出时停掉）
 
 脚手架：
 
@@ -149,24 +151,26 @@ Agent 之间完全独立：独立 bot token、独立记忆、独立目录。
 
 > 每 30 分钟扫一下 `memory/today.md`，标记 urgent 的条目。
 
-asst 的 `cron` skill 会处理。跨重启的任务走 `launchd`：
+asst 的 `cron` skill 会处理。跨重启的任务走 `systemd --user` timer：
 
-1. 在 agent 的 `launchd/` 目录放一份 plist——复制 `launchd/cron-example.plist.tmpl`，`Label` 改成 `com.hermit-agent.<agent>.cron-<task>`，`ProgramArguments` 指向你要跑的命令。真正执行的活外面包一层 `scripts/with-timeout.sh 1200`——20 分钟是天花板不是目标。
-2. 同步到生效目录：`./scripts/launchd-sync.sh .`（幂等：新的 `LOADED`，改过的 `RELOAD`，一致的 skip；加 `--dry-run` 预览）。
-3. 验证：`launchctl list | grep com.hermit-agent.<agent>`。
+1. 在 agent 的 `systemd/` 目录放一对 `.service` + `.timer`——复制 `systemd/cron-example.service` 和 `systemd/cron-example.timer`，改 `ExecStart`（指向你要跑的脚本）和 `OnUnitActiveSec`（间隔）。真正执行的活外面包一层 `scripts/with-timeout.sh 1200`——20 分钟是天花板不是目标。
+2. 同步到生效目录：`./scripts/systemd-sync.sh .`（幂等：新的 `INSTALL`，改过的 `UPDATE`，一致的 skip；加 `--dry-run` 预览）。脚本会自动 `daemon-reload` 并 `enable --now` 每个 timer。
+3. 验证：`systemctl --user list-timers 'hermit-<agent>-*'`，实时日志 `journalctl --user -u hermit-<agent>-<task>.service -f`。
 
-光写 plist 不会生效——`launchd-sync.sh` 才是"生成"和"运行"之间的那一步。每次加、改、改名 plist 都要再跑一次。timeout 包装有必要：有条 cron 跑偏过一次，12h38m 卡住 3 个 fire 窗口才被人为杀掉。`AGENTS.md` → "Cron Safety" 讲清了纪律。
+光写文件不会生效——`systemd-sync.sh` 才是"生成"和"运行"之间的那一步。每次加、改、改名 unit 都要再跑一次。timeout 包装有必要：有条 cron 跑偏过一次，12h38m 卡住 3 个 fire 窗口才被人为杀掉。`AGENTS.md` → "Cron Safety" 讲清了纪律。
+
+> **服务器小坑——lingering。** `systemd --user` 服务在用户登出时会停，除非给该用户打开了 lingering。一次性命令：`loginctl enable-linger $USER`（可能需要 sudo）。`systemd-sync.sh` 会在没开的时候警告。
 
 ---
 
 ## 多 agent 状态汇报
 
-CLI 在这台 Mac 上首次运行时会自动装一个 `launchd` coordinator。每 10 分钟 push 一次本机所有 hermit 的状态 digest 到 coordinator 的 Telegram：🟢 idle · 🟨 running · 🟥 stuck · ⚫ down。
+CLI 在这台机器上首次运行时会自动装一个 systemd-user coordinator timer。每 10 分钟 push 一次本机所有 hermit 的状态 digest 到 coordinator 的 Telegram：🟢 idle · 🟨 running · 🟥 stuck · ⚫ down。
 
-- 每台 Mac 只有一个 coordinator。`create-hermit-agent` 发现已存在 `com.hermit-agent.*.status-reporter.plist` 就跳过，后续 hermit 不会各自再装一份。
-- 第一个装的 agent（默认 `asst`）就是 coordinator。它的 plist 在 `~/Library/LaunchAgents/com.hermit-agent.asst.status-reporter.plist`。
-- 想关：`launchctl unload ~/Library/LaunchAgents/com.hermit-agent.<coordinator>.status-reporter.plist`。
-- 想换 coordinator：先 unload 老 plist 再 rm，然后从新 agent 再跑一次 `create-hermit-agent`（或手动 `cp launchd/status-reporter.plist ~/Library/LaunchAgents/com.hermit-agent.<new>.status-reporter.plist && launchctl load ...`）。
+- 每台机器只有一个 coordinator。`create-hermit-agent` 发现已存在 `hermit-*-status-reporter.timer` 就跳过，后续 hermit 不会各自再装一份。
+- 第一个装的 agent（默认 `asst`）就是 coordinator。它的 unit 在 `~/.config/systemd/user/hermit-asst-status-reporter.{service,timer}`。
+- 想关：`systemctl --user disable --now hermit-<coordinator>-status-reporter.timer`。
+- 想换 coordinator：先 disable 老的，rm 掉文件（`rm ~/.config/systemd/user/hermit-<old>-status-reporter.{service,timer}`），从新 agent 跑一次 `./scripts/systemd-sync.sh <新-agent-dir>`。
 
 ---
 
@@ -176,10 +180,10 @@ CLI 在这台 Mac 上首次运行时会自动装一个 `launchd` coordinator。�
 |---|---|
 | Agent 不回复 | `tmux attach -t claude-<name>` 看现场。也查 `restart.log`、`claude-agent.log`。 |
 | Plugin subprocess 没起来 | `./restart.sh` 会自动重试一次。还不行就检查 `~/.claude/channels/telegram-<name>/.env` 是不是 mode 600 且有 token。 |
-| `exceeds the dimension limit` 图片搞挂 | 所有 image Read 必须先过 `scripts/safe-image.sh`。挂了就重启 + `/compact` 恢复。 |
 | `claude plugin install failed` | 确认 `claude` 在 PATH 上且已登录（`claude login`）。 |
 | Context 爆 | Telegram 里说「压缩上下文」/「compact」/「精简一下」，agent 会通过 tmux 发 `/compact`。或者 pane 里直接敲 `/compact`。 |
-| 新 Mac 上装完 bot 一直没反应 | Claude Code 可能弹了「trust this folder」或「允许 dangerous 模式」TUI 对话框卡在启动。CLI 会自动预先 ack 这两个，但万一失败：`tmux attach -t claude-<name>` 进去回车 dismiss 掉对话框，然后 Ctrl-b d 退出。 |
+| Timer 没触发 | `systemctl --user list-timers` 看 NEXT 时间；`journalctl --user -u hermit-<name>-<task>.service -n 50` 看上次跑的日志。如果 `Linger=no`，跑 `loginctl enable-linger $USER`。 |
+| 新机器上装完 bot 一直没反应 | Claude Code 可能弹了「trust this folder」或「允许 dangerous 模式」TUI 对话框卡在启动。CLI 会自动预先 ack 这两个，但万一失败：`tmux attach -t claude-<name>` 进去回车 dismiss 掉对话框，然后 Ctrl-b d 退出。 |
 
 ---
 
@@ -189,7 +193,7 @@ CLI 在这台 Mac 上首次运行时会自动装一个 `launchd` coordinator。�
 不需要。`create-hermit-agent` 每次创建都会跑 `claude plugin install telegram@claude-plugins-official -s project`。首次从 marketplace 下到共享缓存 `~/.claude/plugins/cache/`，之后新 agent 只做 per-project 注册。你这边零预装。
 
 **Linux / Windows 支持吗？**  
-目前只 macOS——`launchctl`、`sips`、`tmux` 都是 macOS 形状的。PR 欢迎。
+这个 fork 就是 Linux 版。Debian/Ubuntu 和 Rocky/RHEL（带 `systemd --user`）测过。macOS 用户去用上游 [voidborne-d/hermit-agent](https://github.com/voidborne-d/hermit-agent)。Windows 不支持，WSL2 理论可行但没测过。
 
 **多 agent 能共用一个 bot token 吗？**  
 不行。Telegram Bot API 给每个 bot 的 update 只发给一个 listener。共用 token 会导致某个 agent 把另一个的消息“劫持”走。每个 agent 必须用 `@BotFather` 单独发的 token。
@@ -203,7 +207,15 @@ CLI 在这台 Mac 上首次运行时会自动装一个 `launchd` coordinator。�
 **怎么干净删一个 agent？**
 
 ```bash
-tmux kill-session -t claude-<name>
+# 关掉并卸载这个 agent 装过的所有 systemd timer
+for u in ~/.config/systemd/user/hermit-<name>-*.{service,timer}; do
+  [ -f "$u" ] && systemctl --user disable --now "$(basename "$u")"
+done
+rm -f ~/.config/systemd/user/hermit-<name>-*.{service,timer}
+systemctl --user daemon-reload
+
+# 关掉 tmux session 并删掉工作区
+tmux kill-session -t claude-<name> 2>/dev/null
 rm -rf <agent-folder>
 rm -rf ~/.claude/channels/telegram-<name>
 ```
